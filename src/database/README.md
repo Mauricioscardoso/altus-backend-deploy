@@ -1,11 +1,11 @@
-# 🧱 Estrutura Inicial do Banco de Dados - Projeto Altus
+#  Estrutura Inicial do Banco de Dados - Projeto Altus
 
 Esta pasta define a modelagem base do banco de dados do **Projeto Altus**.  
 O objetivo é preparar o ambiente para futuras implementações, sem criar o banco físico ainda.
 
 ---
 
-## 📂 Estrutura de Arquivos
+##  Estrutura de Arquivos
 
 | Arquivo | Função |
 |----------|--------|
@@ -16,7 +16,7 @@ O objetivo é preparar o ambiente para futuras implementações, sem criar o ban
 
 ---
 
-## 🧩 Entidades Principais
+##  Entidades Principais
 
 - **Users** → guarda informações de gestores, RH e candidatos.  
 - **Jobs** → representa as vagas abertas.  
@@ -25,7 +25,7 @@ O objetivo é preparar o ambiente para futuras implementações, sem criar o ban
 
 ---
 
-## 🚀 Próximos Passos
+##  Próximos Passos
 
 1. Escolher o SGBD (ex: PostgreSQL, MySQL, SQLite);
 2. Criar o banco real e aplicar as migrações;
