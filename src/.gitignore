@@ -1,0 +1,19 @@
+# Ambientes virtuais
+.venv/
+venv/
+
+# Arquivos do VSCode e cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.sqlite3
+
+# Configurações locais
+.env
+.env.*
+.idea/
+.vscode/
+
+# Logs e backups
+*.log
