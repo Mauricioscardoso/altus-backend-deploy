@@ -75,7 +75,7 @@ class Vaga(db.Model):
     title = db.Column(db.String(100), nullable=False)
     description = db.Column(db.Text, nullable=True)
     location = db.Column(db.String(100), nullable=True)
-    job_type = db.Column(db.String(50), nullable=True)
+    jobType = db.Column(db.String(50), nullable=True)
     salaryRange = db.Column(db.String(50), nullable=True)
     status = db.Column(db.String(50), default='aberta')
     created_at = db.Column(db.TIMESTAMP, default=lambda: datetime.now(timezone.utc))
@@ -184,8 +184,8 @@ def criar_vaga():
         title=data['title'],
         description=data.get('description'),
         location=data['location'],
-        jobtype=data['jobType'],
-        faixa_salarial=data.get('salaryRange')
+        jobType=data['jobType'],
+        salaryRange=data.get('salaryRange')
     )
     db.session.add(nova_vaga)
     db.session.commit()
