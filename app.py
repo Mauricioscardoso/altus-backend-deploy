@@ -51,6 +51,9 @@ class Vaga(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     title = db.Column(db.String(100), nullable=False)
     description = db.Column(db.Text, nullable=True)
+    location = db.Column(db.String(100), nullable=True)
+    jobType = db.Column(db.String(50), nullable=True)
+    salaryRange = db.Column(db.String(50), nullable=True)
     status = db.Column(db.String(50), default='aberta')
     created_at = db.Column(db.TIMESTAMP, default=lambda: datetime.now(timezone.utc))
     gestor_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
@@ -139,31 +142,19 @@ def login_candidate():
         "user": {"name": usuario.name, "email": usuario.email, "role": usuario.role}
     }), 200
 
-
-# --- ★★★ ROTA /JOBS ATUALIZADA ★★★ ---
-@app.route('/jobs', methods=['GET'])
-def get_jobs():
-    """
-    Rota pública que retorna TODAS as vagas do banco de dados
-    para a Home Page.
-    """
-    try:
-        vagas = Vaga.query.order_by(Vaga.created_at.desc()).all()
-        vagas_list = []
-        for vaga in vagas:
-            # A sua Home Page [cite: 78-87] precisa destes campos:
-            vagas_list.append({
-                "id": vaga.id,
-                "title": vaga.title,
-                "description": vaga.description,
-                "location": vaga.location,
-                "job_type": vaga.job_type,
-                # (Adicione 'benefits' e 'requirements' se os tiver no model)
-            })
-        return jsonify(vagas_list)
-
-    except Exception as e:
-        return jsonify({"msg": "Erro ao buscar vagas públicas", "error": str(e)}), 500
+@app.route('/jobs', methods=['POST'])
+def criar_vaga():
+    data = request.get_json()
+    nova_vaga = Vaga(
+        title=data['title'],
+        description=data.get('description'),
+        location=data['location'],
+        jobType=data['jobType'],
+        salaryRange=data.get('salaryRange')
+    )
+    db.session.add(nova_vaga)
+    db.session.commit()
+    return jsonify({"message": "Vaga criada com sucesso"}), 201
 
 
 @app.route('/')
