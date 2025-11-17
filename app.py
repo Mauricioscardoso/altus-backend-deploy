@@ -239,6 +239,33 @@ def get_gestor_vagas():
     except Exception as e:
         return jsonify({"msg": "Erro ao buscar vagas", "error": str(e)}), 500
 
+@app.get("/api/vagas")
+def listar_vagas_publicas():
+    vagas = Vaga.query.all()
+    return jsonify([
+        {
+            "id": v.id,
+            "title": v.title,
+            "location": v.location,
+            "job_type": v.job_type,
+            "status": v.status
+        }
+        for v in vagas
+    ])
+
+@app.get("/api/vagas/<int:id>")
+def vaga_detalhes(id):
+    vaga = Vaga.query.get_or_404(id)
+    return jsonify({
+        "id": vaga.id,
+        "title": vaga.title,
+        "location": vaga.location,
+        "job_type": vaga.job_type,
+        "status": vaga.status,
+        "created_at": vaga.created_at,
+        "description": vaga.description
+    })
+
 
 @app.route('/api/gestor/insights', methods=['GET'])
 @jwt_required()
