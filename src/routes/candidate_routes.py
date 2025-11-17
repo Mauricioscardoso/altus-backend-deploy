@@ -3,38 +3,79 @@ from sqlalchemy.orm import Session
 from src.database import get_db
 from src.models.candidate_model import Candidate
 from src.models.job_model import Job
+from fastapi import Query
+from src.schemas.candidate_schema import (
+    CandidateSchema,
+    CandidateCreateSchema,
+    CandidateStatusUpdate
+)
 
-router = APIRouter(prefix="/jobs", tags=["Candidates"])
+router = APIRouter(tags=["Candidates"])
 
-# 🔹 Listar candidatos por vaga
-@router.get("/{job_id}/candidates")
+# --- Candidatos por vaga (prefixo jobs) ---
+@router.get("/jobs/{job_id}/candidates", response_model=list[CandidateSchema])
 def listar_candidatos(job_id: int, db: Session = Depends(get_db)):
     vaga = db.query(Job).filter(Job.id == job_id).first()
     if not vaga:
         raise HTTPException(status_code=404, detail="Vaga não encontrada")
     return vaga.candidates
 
-# 🔹 Adicionar um candidato a uma vaga
-@router.post("/{job_id}/candidates")
-def adicionar_candidato(job_id: int, name: str, email: str, db: Session = Depends(get_db)):
+@router.post("/jobs/{job_id}/candidates", response_model=CandidateSchema)
+def adicionar_candidato(job_id: int, candidato: CandidateCreateSchema, db: Session = Depends(get_db)):
     vaga = db.query(Job).filter(Job.id == job_id).first()
     if not vaga:
         raise HTTPException(status_code=404, detail="Vaga não encontrada")
 
-    candidato = Candidate(name=name, email=email, job_id=job_id)
-    db.add(candidato)
+    novo = Candidate(
+        name=candidato.name,
+        email=candidato.email,
+        phone=candidato.phone,
+        job_id=job_id
+    )
+    db.add(novo)
     db.commit()
-    db.refresh(candidato)
-    return candidato
+    db.refresh(novo)
+    return novo
 
-# 🔹 Atualizar status de um candidato
-@router.put("/candidates/{candidate_id}/status")
-def atualizar_status(candidate_id: int, status: str, db: Session = Depends(get_db)):
+
+# --- Rotas diretas de candidatos (prefixo /candidates) ---
+@router.put("/candidates/{candidate_id}/status", response_model=CandidateSchema)
+def atualizar_status(candidate_id: int, data: CandidateStatusUpdate, db: Session = Depends(get_db)):
     candidato = db.query(Candidate).filter(Candidate.id == candidate_id).first()
     if not candidato:
         raise HTTPException(status_code=404, detail="Candidato não encontrado")
 
-    candidato.status = status
+    candidato.status = data.status
     db.commit()
     db.refresh(candidato)
-    return {"message": f"Status atualizado para '{status}'", "candidato": candidato}
+    return candidato
+
+
+@router.delete("/candidates/{candidate_id}")
+def deletar_candidato(candidate_id: int, db: Session = Depends(get_db)):
+    candidato = db.query(Candidate).filter(Candidate.id == candidate_id).first()
+    if not candidato:
+        raise HTTPException(status_code=404, detail="Candidato não encontrado")
+
+    db.delete(candidato)
+    db.commit()
+    return {"message": "Candidato deletado com sucesso", "id": candidate_id}
+@router.get("/candidates", response_model=list[CandidateSchema])
+def listar_candidatos_filtrados(
+    status: str | None = Query(None),
+    name: str | None = Query(None),
+    job_id: int | None = Query(None),
+    db: Session = Depends(get_db)
+):
+    query = db.query(Candidate)
+
+    if status:
+        query = query.filter(Candidate.status.ilike(f"%{status}%"))
+
+    if name:
+        query = query.filter(Candidate.name.ilike(f"%{name}%"))
+
+    if job_id:
+        query = query.filter(Candidate.job_id == job_id)
+
+    return query.all()
