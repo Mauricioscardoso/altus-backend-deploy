@@ -7,6 +7,7 @@ from flask_jwt_extended import create_access_token, JWTManager, jwt_required, ge
 from passlib.hash import pbkdf2_sha256 as sha26
 from dotenv import load_dotenv
 from datetime import datetime, timezone
+from werkzeug.utils import secure_filename
 
 # --- Configuração Inicial (sem mudança) ---
 load_dotenv()
@@ -25,51 +26,82 @@ jobs_mock = [
 ]
 
 
+UPLOAD_FOLDER = "uploads/curriculos"
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+
 # --- Modelos do Banco de Dados (sem mudança) ---
 # ... (class Usuario, class Vaga, class Candidatura) ...
 class Usuario(db.Model):
     __tablename__ = 'users'
+
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(100), nullable=False)
     email = db.Column(db.String(100), unique=True, nullable=False)
     password_hash = db.Column(db.String(255), nullable=True)
-    role = db.Column(db.String(50), CheckConstraint("role IN ('gestor', 'rh', 'candidato')"), nullable=False,
-                     server_default='candidato')
-    created_at = db.Column(db.TIMESTAMP, default=lambda: datetime.now(timezone.utc))
-    vagas_criadas = db.relationship('Vaga', back_populates='gestor', lazy=True)
-    candidaturas_feitas = db.relationship('Candidatura', back_populates='candidato', lazy=True)
 
-    def set_password(self, password): self.password_hash = sha26.hash(password)
+    # 🔹 Campos opcionais do perfil do candidato
+    telefone = db.Column(db.String(20), nullable=True)
+    localizacao = db.Column(db.String(120), nullable=True)
+    curriculo_pdf = db.Column(db.String(255), nullable=True)  # caminho do arquivo / nome do arquivo
+
+    role = db.Column(
+        db.String(50),
+        CheckConstraint("role IN ('gestor', 'rh', 'candidato')"),
+        nullable=False,
+        server_default='candidato'
+    )
+
+    created_at = db.Column(db.TIMESTAMP, default=lambda: datetime.now(timezone.utc))
+
+    vagas_criadas = db.relationship('Vaga', back_populates='gestor', lazy=True)
+    candidaturas_feitas = db.relationship('Candidatura', back_populates='candidato', lazy=True, cascade="all, delete-orphan")
+
+    def set_password(self, password):
+        self.password_hash = sha26.hash(password)
 
     def check_password(self, password):
-        if not self.password_hash: return False
+        if not self.password_hash:
+            return False
         return sha26.verify(password, self.password_hash)
 
 
 class Vaga(db.Model):
     __tablename__ = 'jobs'
+
     id = db.Column(db.Integer, primary_key=True)
+
     title = db.Column(db.String(100), nullable=False)
     description = db.Column(db.Text, nullable=True)
     location = db.Column(db.String(100), nullable=True)
-    jobType = db.Column(db.String(50), nullable=True)
-    salaryRange = db.Column(db.String(50), nullable=True)
-    status = db.Column(db.String(50), default='aberta')
-    created_at = db.Column(db.TIMESTAMP, default=lambda: datetime.now(timezone.utc))
-    gestor_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
-    location = db.Column(db.String(100), nullable=True)
     job_type = db.Column(db.String(100), nullable=True)
     salary_range = db.Column(db.String(100), nullable=True)
+
+    status = db.Column(db.String(50), default='aberta')
+    created_at = db.Column(db.TIMESTAMP, default=lambda: datetime.now(timezone.utc))
+
+    # Relacionamento com gestor
+    gestor_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
     gestor = db.relationship('Usuario', back_populates='vagas_criadas')
-    candidaturas = db.relationship('Candidatura', back_populates='vaga', lazy=True)
+
+    # Relacionamento com candidaturas
+    candidaturas = db.relationship('Candidatura', back_populates='vaga', lazy=True, cascade="all, delete-orphan")
 
 
 class Candidatura(db.Model):
     __tablename__ = 'applications'
+
     id = db.Column(db.Integer, primary_key=True)
     created_at = db.Column(db.TIMESTAMP, default=lambda: datetime.now(timezone.utc))
+
     candidato_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
     vaga_id = db.Column(db.Integer, db.ForeignKey('jobs.id'), nullable=False)
+
+    # Dados capturados do candidato no momento da candidatura
+    telefone = db.Column(db.String(20), nullable=False)
+    localizacao = db.Column(db.String(120), nullable=False)
+    curriculo_pdf = db.Column(db.String(255), nullable=False)  # caminho/arquivo salvo
+
     candidato = db.relationship('Usuario', back_populates='candidaturas_feitas')
     vaga = db.relationship('Vaga', back_populates='candidaturas')
 
@@ -113,6 +145,58 @@ def _authenticate_user(email, password):
     return None, usuario
 
 
+@app.route('/api/candidaturas/<int:vaga_id>', methods=['POST'])
+@jwt_required()
+def criar_candidatura(vaga_id):
+
+    user_id = get_jwt_identity()
+
+    telefone = request.form.get('telefone')
+    localizacao = request.form.get('localizacao')
+    arquivo = request.files.get('curriculo_pdf')
+
+    if not telefone or not localizacao:
+        return jsonify({"msg": "telefone e localizacao são obrigatórios."}), 400
+
+    if not arquivo:
+        return jsonify({"msg": "É obrigatório enviar um currículo em PDF."}), 400
+
+    if not arquivo.filename.lower().endswith('.pdf'):
+        return jsonify({"msg": "Envie um arquivo PDF válido."}), 400
+
+    vaga = Vaga.query.get(vaga_id)
+    if not vaga:
+        return jsonify({"msg": "Vaga não encontrada."}), 404
+
+    # Impedir duplicação
+    candidatura_existente = Candidatura.query.filter_by(
+        candidato_id=user_id,
+        vaga_id=vaga_id
+    ).first()
+
+    if candidatura_existente:
+        return jsonify({"msg": "Você já se candidatou para esta vaga."}), 409
+
+    # Nome seguro
+    filename = secure_filename(f"user_{user_id}_{int(datetime.now().timestamp())}.pdf")
+    path = os.path.join(UPLOAD_FOLDER, filename)
+    arquivo.save(path)
+
+    candidatura = Candidatura(
+        candidato_id=user_id,
+        vaga_id=vaga_id,
+        telefone=telefone,
+        localizacao=localizacao,
+        curriculo_pdf=path,
+        created_at=datetime.now(timezone.utc)
+    )
+
+    db.session.add(candidatura)
+    db.session.commit()
+
+    return jsonify({"msg": "Candidatura enviada com sucesso!"}), 201
+
+
 @app.route('/api/auth/login-internal', methods=['POST'])
 def login_internal():
     data = request.get_json()
@@ -149,8 +233,8 @@ def criar_vaga():
         title=data['title'],
         description=data.get('description'),
         location=data['location'],
-        jobType=data['jobType'],
-        salaryRange=data.get('salaryRange')
+        job_type=data['job_type'],
+        salary_range=data.get('salary_range')
     )
     db.session.add(nova_vaga)
     db.session.commit()
@@ -165,19 +249,122 @@ def hello_world():
 @app.route('/api/user/me', methods=['GET'])
 @jwt_required()
 def get_current_user():
-    # ... (o seu código get_current_user) ...
     try:
         user_id_string = get_jwt_identity()
         usuario = Usuario.query.get(int(user_id_string))
-        if not usuario: return jsonify({"msg": "Usuário não encontrado"}), 404
+        if not usuario:
+            return jsonify({"msg": "Usuário não encontrado"}), 404
+
         return jsonify({
             "id": usuario.id,
             "name": usuario.name,
             "email": usuario.email,
-            "role": usuario.role
+            "role": usuario.role,
+            "telefone": usuario.telefone,
+            "localizacao": usuario.localizacao,
+            "curriculo_pdf": usuario.curriculo_pdf  # caminho do arquivo salvo
         }), 200
+
     except Exception as e:
-        return jsonify({"msg": "Erro ao buscar dados do usuário", "error": str(e)}), 500
+        return jsonify({
+            "msg": "Erro ao buscar dados do usuário",
+            "error": str(e)
+        }), 500
+
+
+@app.route('/api/user/me', methods=['PUT'])
+@jwt_required()
+def update_current_user():
+    try:
+        user_id = int(get_jwt_identity())
+        usuario = Usuario.query.get(user_id)
+
+        if not usuario:
+            return jsonify({"msg": "Usuário não encontrado"}), 404
+
+        data = request.form
+        file = request.files.get("curriculo_pdf")
+
+        telefone = data.get("telefone")
+        localizacao = data.get("localizacao")
+
+        # Lista de DDD válidos no Brasil
+        DDDS_VALIDOS = {
+            "11", "12", "13", "14", "15", "16", "17", "18", "19",
+            "21", "22", "24", "27", "28",
+            "31", "32", "33", "34", "35", "37", "38",
+            "41", "42", "43", "44", "45", "46",
+            "47", "48", "49",
+            "51", "53", "54", "55",
+            "61", "62", "64", "63", "65", "66", "67", "68", "69",
+            "71", "73", "74", "75", "77", "79",
+            "81", "87", "82", "83", "84", "85", "88", "86", "89",
+            "91", "93", "94", "92", "97", "95", "96", "98", "99"
+        }
+
+        # =============================
+        # VALIDAÇÃO DO TELEFONE
+        # =============================
+        if telefone is not None and telefone.strip() != "":
+
+            # Garantir que é string
+            telefone_str = str(telefone)
+
+            # Mantém só números
+            telefone_numerico = ''.join(ch for ch in telefone_str if ch.isdigit())
+
+            # Telefone deve ter EXATAMENTE 11 dígitos
+            if len(telefone_numerico) != 11:
+                return jsonify({
+                    "msg": "Telefone inválido. Use 11 dígitos (ex: 11987654321)."
+                }), 400
+
+            # Extrair DDD
+            ddd = telefone_numerico[:2]
+
+            # Validar DDD
+            if ddd not in DDDS_VALIDOS:
+                return jsonify({"msg": "DDD inválido."}), 400
+
+            # Celular deve começar com 9
+            if telefone_numerico[2] != "9":
+                return jsonify({
+                    "msg": "O número deve começar com 9 após o DDD. Ex: 1199XXXXXXX"
+                }), 400
+
+            # Persistir no banco
+            usuario.telefone = telefone_numerico
+
+        # =============================
+        # LOCALIZAÇÃO
+        # =============================
+        if localizacao:
+            usuario.localizacao = localizacao
+
+        # =============================
+        # UPLOAD DO CURRÍCULO
+        # =============================
+        if file:
+            filename = f"{user_id}_curriculo.pdf"
+            folder = "uploads/curriculos"
+
+            # cria a pasta se não existir
+            os.makedirs(folder, exist_ok=True)
+
+            filepath = os.path.join(folder, filename)
+            file.save(filepath)
+            usuario.curriculo_pdf = filename
+
+        db.session.commit()
+
+        return jsonify({"msg": "Perfil atualizado com sucesso!"}), 200
+
+    except Exception as e:
+        print("UPDATE ERROR:", e)
+        return jsonify({
+            "msg": "Erro ao atualizar perfil",
+            "error": str(e)
+        }), 500
 
 
 # --- Rotas do Gestor (sem mudança) ---
