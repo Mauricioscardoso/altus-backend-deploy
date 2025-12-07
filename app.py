@@ -282,68 +282,67 @@ def update_current_user():
         if not usuario:
             return jsonify({"msg": "Usuário não encontrado"}), 404
 
+        # Como estamos usando multipart/form-data, usamos request.form
         data = request.form
         file = request.files.get("curriculo_pdf")
 
+        # Campos que podem ser alterados pelo usuario
+        name = data.get("name")
         telefone = data.get("telefone")
         localizacao = data.get("localizacao")
 
-        # Lista de DDD válidos no Brasil
-        DDDS_VALIDOS = {
-            "11", "12", "13", "14", "15", "16", "17", "18", "19",
-            "21", "22", "24", "27", "28",
-            "31", "32", "33", "34", "35", "37", "38",
-            "41", "42", "43", "44", "45", "46",
-            "47", "48", "49",
-            "51", "53", "54", "55",
-            "61", "62", "64", "63", "65", "66", "67", "68", "69",
-            "71", "73", "74", "75", "77", "79",
-            "81", "87", "82", "83", "84", "85", "88", "86", "89",
-            "91", "93", "94", "92", "97", "95", "96", "98", "99"
-        }
+        # 1) Atualização de Nome
+        if name is not None and name.strip() != "":
+            usuario.name = name.strip()
 
-        # =============================
-        # VALIDAÇÃO DO TELEFONE
-        # =============================
+        # 2) Validação e atualização de TELEFONE
+
         if telefone is not None and telefone.strip() != "":
 
-            # Garantir que é string
             telefone_str = str(telefone)
 
-            # Mantém só números
+            # Mantém apenas números
             telefone_numerico = ''.join(ch for ch in telefone_str if ch.isdigit())
 
-            # Telefone deve ter EXATAMENTE 11 dígitos
+            # Telefone deve ter 11 dígitos
             if len(telefone_numerico) != 11:
                 return jsonify({
-                    "msg": "Telefone inválido. Use 11 dígitos (ex: 11987654321)."
+                    "msg": "Telefone inválido. Use exatamente 11 dígitos (ex: 11987654321)."
                 }), 400
 
-            # Extrair DDD
+            # Lista de DDD válidos
+            DDDS_VALIDOS = {
+                "11","12","13","14","15","16","17","18","19",
+                "21","22","24","27","28",
+                "31","32","33","34","35","37","38",
+                "41","42","43","44","45","46",
+                "47","48","49",
+                "51","53","54","55",
+                "61","62","64","63","65","66","67","68","69",
+                "71","73","74","75","77","79",
+                "81","87","82","83","84","85","88","86","89",
+                "91","93","94","92","97","95","96","98","99"
+            }
+
             ddd = telefone_numerico[:2]
 
-            # Validar DDD
             if ddd not in DDDS_VALIDOS:
                 return jsonify({"msg": "DDD inválido."}), 400
 
-            # Celular deve começar com 9
+            # Celular deve começar com 9 (ex: 1199XXXXXXX)
             if telefone_numerico[2] != "9":
                 return jsonify({
-                    "msg": "O número deve começar com 9 após o DDD. Ex: 1199XXXXXXX"
+                    "msg": "O número deve começar com 9 após o DDD (ex: 1199XXXXXXX)."
                 }), 400
 
             # Persistir no banco
             usuario.telefone = telefone_numerico
 
-        # =============================
-        # LOCALIZAÇÃO
-        # =============================
-        if localizacao:
+        # 3) Atualização da LOCALIZAÇÃO
+        if localizacao is not None:
             usuario.localizacao = localizacao
 
-        # =============================
-        # UPLOAD DO CURRÍCULO
-        # =============================
+        # 4) Upload do CURRÍCULO PDF
         if file:
             filename = f"{user_id}_curriculo.pdf"
             folder = "uploads/curriculos"
@@ -352,9 +351,11 @@ def update_current_user():
             os.makedirs(folder, exist_ok=True)
 
             filepath = os.path.join(folder, filename)
+
             file.save(filepath)
             usuario.curriculo_pdf = filename
 
+        # Salva no banco
         db.session.commit()
 
         return jsonify({"msg": "Perfil atualizado com sucesso!"}), 200
