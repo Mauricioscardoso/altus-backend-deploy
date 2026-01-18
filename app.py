@@ -1,15 +1,26 @@
 import os
+from datetime import datetime, timezone, timedelta
+
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
+from flask_jwt_extended import (
+    JWTManager,
+    create_access_token,
+    jwt_required,
+    get_jwt_identity
+)
+
 from sqlalchemy import CheckConstraint, ForeignKey
-from flask_jwt_extended import create_access_token, JWTManager, jwt_required, get_jwt_identity
 from passlib.hash import pbkdf2_sha256 as sha26
 from dotenv import load_dotenv
-from datetime import datetime, timezone
 from werkzeug.utils import secure_filename
 
-# --- Configuração Inicial (sem mudança) ---
+# Google OAuth
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
+
+# --- Configuração Inicial ---
 load_dotenv()
 app = Flask(__name__)
 CORS(app)
@@ -19,11 +30,6 @@ app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///' + os.path.join(basedir, 'lo
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 db = SQLAlchemy(app)
 jwt = JWTManager(app)
-
-# --- Dados Mockados (Já não são usados pela /jobs) ---
-jobs_mock = [
-    # ... (dados antigos) ...
-]
 
 
 UPLOAD_FOLDER = "uploads/curriculos"
@@ -44,6 +50,12 @@ class Usuario(db.Model):
     telefone = db.Column(db.String(20), nullable=True)
     localizacao = db.Column(db.String(120), nullable=True)
     curriculo_pdf = db.Column(db.String(255), nullable=True)  # caminho do arquivo / nome do arquivo
+
+    auth_provider = db.Column(
+        db.String(20),
+        nullable=False,
+        server_default='local'  # 'local' | 'google'
+    )
 
     role = db.Column(
         db.String(50),
@@ -143,6 +155,80 @@ def _authenticate_user(email, password):
     if not usuario or not usuario.check_password(password):
         return (jsonify({"msg": "E-mail ou senha inválidos"}), 401), None
     return None, usuario
+
+
+@app.route('/auth/google', methods=['POST'])
+def auth_google():
+    data = request.get_json(silent=True)
+
+    if not data:
+        return jsonify({"error": "JSON inválido ou não enviado"}), 400
+
+    #  O Google envia o token como "credential"
+    credential = data.get('credential')
+    if not credential:
+        return jsonify({"error": "Token do Google não informado"}), 400
+
+    try:
+        #  Valida o token com o Google
+        idinfo = id_token.verify_oauth2_token(
+            credential,
+            google_requests.Request(),
+            os.getenv("GOOGLE_CLIENT_ID")
+        )
+
+        email = idinfo.get('email')
+        name = idinfo.get('name') or ""
+
+        if not email:
+            return jsonify({"error": "Email não encontrado no token"}), 400
+
+    except ValueError:
+        return jsonify({"error": "Token do Google inválido"}), 401
+
+    #  Busca usuário pelo email
+    usuario = Usuario.query.filter_by(email=email).first()
+
+    if usuario:
+        if usuario.role != 'candidato':
+            return jsonify({"error": "Login com Google permitido apenas para candidatos"}), 403
+
+        if usuario.auth_provider != 'google':
+            return jsonify({"error": "Este email já possui cadastro com senha"}), 409
+    else:
+        usuario = Usuario(
+            name=name.strip(),
+            email=email,
+            role='candidato',
+            auth_provider='google',
+            password_hash=None,
+            telefone="",
+            localizacao="",
+            curriculo_pdf=""
+        )
+        db.session.add(usuario)
+        db.session.commit()
+
+    access_token = create_access_token(
+        identity=str(usuario.id),
+        additional_claims={
+            "role": usuario.role,
+            "email": usuario.email
+        }
+    )
+
+    return jsonify({
+        "access_token": access_token,
+        "user": {
+            "id": usuario.id,
+            "name": usuario.name or "",
+            "email": usuario.email or "",
+            "role": usuario.role or "",
+            "telefone": usuario.telefone or "",
+            "localizacao": usuario.localizacao or "",
+            "curriculo_pdf": usuario.curriculo_pdf or ""
+        }
+    }), 200
 
 
 @app.route('/api/candidaturas/<int:vaga_id>', methods=['POST'])
@@ -250,22 +336,34 @@ def hello_world():
 @jwt_required()
 def get_current_user():
     try:
-        user_id_string = get_jwt_identity()
-        usuario = Usuario.query.get(int(user_id_string))
+        #  Verifica se o JWT existe e é válido
+        jwt_identity = get_jwt_identity()
+        if not jwt_identity:
+            return jsonify({"msg": "Token inválido ou expirado"}), 401
+
+        #  Converte o identity para int de forma segura
+        try:
+            user_id = int(jwt_identity)
+        except (ValueError, TypeError):
+            return jsonify({"msg": "Token inválido"}), 401
+
+        usuario = Usuario.query.get(user_id)
         if not usuario:
             return jsonify({"msg": "Usuário não encontrado"}), 404
 
+        #  Retorna o JSON completo do usuário
         return jsonify({
             "id": usuario.id,
-            "name": usuario.name,
-            "email": usuario.email,
-            "role": usuario.role,
-            "telefone": usuario.telefone,
-            "localizacao": usuario.localizacao,
-            "curriculo_pdf": usuario.curriculo_pdf  # caminho do arquivo salvo
+            "name": usuario.name or "",
+            "email": usuario.email or "",
+            "role": usuario.role or "",
+            "telefone": usuario.telefone or "",
+            "localizacao": usuario.localizacao or "",
+            "curriculo_pdf": usuario.curriculo_pdf or ""
         }), 200
 
     except Exception as e:
+        print("GET USER ERROR:", e)
         return jsonify({
             "msg": "Erro ao buscar dados do usuário",
             "error": str(e)
@@ -276,41 +374,40 @@ def get_current_user():
 @jwt_required()
 def update_current_user():
     try:
-        user_id = int(get_jwt_identity())
+        #  Valida e obtém identity do JWT
+        user_id = get_jwt_identity()
+        if user_id is None:
+            return jsonify({"msg": "Token inválido ou expirado"}), 401
+
+        try:
+            user_id = int(user_id)
+        except (ValueError, TypeError):
+            return jsonify({"msg": "Token inválido"}), 401
+
         usuario = Usuario.query.get(user_id)
 
         if not usuario:
             return jsonify({"msg": "Usuário não encontrado"}), 404
 
-        # Como estamos usando multipart/form-data, usamos request.form
+        # Para multipart/form-data
         data = request.form
         file = request.files.get("curriculo_pdf")
 
-        # Campos que podem ser alterados pelo usuario
         name = data.get("name")
         telefone = data.get("telefone")
         localizacao = data.get("localizacao")
 
-        # 1) Atualização de Nome
-        if name is not None and name.strip() != "":
+        # Atualiza nome se fornecido
+        if name and name.strip() != "":
             usuario.name = name.strip()
 
-        # 2) Validação e atualização de TELEFONE
-
-        if telefone is not None and telefone.strip() != "":
-
-            telefone_str = str(telefone)
-
-            # Mantém apenas números
-            telefone_numerico = ''.join(ch for ch in telefone_str if ch.isdigit())
-
-            # Telefone deve ter 11 dígitos
+        # Atualiza telefone se fornecido
+        if telefone and telefone.strip() != "":
+            telefone_numerico = ''.join(ch for ch in telefone if ch.isdigit())
             if len(telefone_numerico) != 11:
-                return jsonify({
-                    "msg": "Telefone inválido. Use exatamente 11 dígitos (ex: 11987654321)."
-                }), 400
+                return jsonify({"msg": "Telefone deve ter 11 dígitos"}), 400
 
-            # Lista de DDD válidos
+            ddd = telefone_numerico[:2]
             DDDS_VALIDOS = {
                 "11","12","13","14","15","16","17","18","19",
                 "21","22","24","27","28",
@@ -318,47 +415,47 @@ def update_current_user():
                 "41","42","43","44","45","46",
                 "47","48","49",
                 "51","53","54","55",
-                "61","62","64","63","65","66","67","68","69",
+                "61","62","63","64","65","66","67","68","69",
                 "71","73","74","75","77","79",
-                "81","87","82","83","84","85","88","86","89",
-                "91","93","94","92","97","95","96","98","99"
+                "81","82","83","84","85","86","87","88","89",
+                "91","92","93","94","95","96","97","98","99"
             }
-
-            ddd = telefone_numerico[:2]
-
             if ddd not in DDDS_VALIDOS:
-                return jsonify({"msg": "DDD inválido."}), 400
+                return jsonify({"msg": "DDD inválido"}), 400
 
-            # Celular deve começar com 9 (ex: 1199XXXXXXX)
             if telefone_numerico[2] != "9":
-                return jsonify({
-                    "msg": "O número deve começar com 9 após o DDD (ex: 1199XXXXXXX)."
-                }), 400
+                return jsonify({"msg": "O número deve começar com 9 após o DDD"}), 400
 
-            # Persistir no banco
             usuario.telefone = telefone_numerico
 
-        # 3) Atualização da LOCALIZAÇÃO
-        if localizacao is not None:
-            usuario.localizacao = localizacao
+        # Atualiza localização
+        if localizacao and localizacao.strip() != "":
+            usuario.localizacao = localizacao.strip()
 
-        # 4) Upload do CURRÍCULO PDF
+        # Upload do PDF
         if file:
-            filename = f"{user_id}_curriculo.pdf"
             folder = "uploads/curriculos"
-
-            # cria a pasta se não existir
             os.makedirs(folder, exist_ok=True)
-
+            filename = f"{usuario.id}_curriculo.pdf"
             filepath = os.path.join(folder, filename)
-
             file.save(filepath)
             usuario.curriculo_pdf = filename
 
-        # Salva no banco
         db.session.commit()
 
-        return jsonify({"msg": "Perfil atualizado com sucesso!"}), 200
+        # 🔹 Retorna dados atualizados
+        return jsonify({
+            "msg": "Perfil atualizado com sucesso!",
+            "user": {
+                "id": usuario.id,
+                "name": usuario.name or "",
+                "email": usuario.email or "",
+                "role": usuario.role or "",
+                "telefone": usuario.telefone or "",
+                "localizacao": usuario.localizacao or "",
+                "curriculo_pdf": usuario.curriculo_pdf or ""
+            }
+        }), 200
 
     except Exception as e:
         print("UPDATE ERROR:", e)
@@ -368,11 +465,9 @@ def update_current_user():
         }), 500
 
 
-# --- Rotas do Gestor (sem mudança) ---
 @app.route('/api/gestor/vagas', methods=['POST'])
 @jwt_required()
 def criar_nova_vaga():
-    # ... (o seu código criar_nova_vaga) ...
     try:
         user_id_string = get_jwt_identity()
         user_id = int(user_id_string)
@@ -402,7 +497,6 @@ def criar_nova_vaga():
 @app.route('/api/gestor/vagas', methods=['GET'])
 @jwt_required()
 def get_gestor_vagas():
-    # ... (o seu código get_gestor_vagas) ...
     try:
         user_id_string = get_jwt_identity()
         user_id = int(user_id_string)
@@ -458,7 +552,6 @@ def vaga_detalhes(id):
 @app.route('/api/gestor/insights', methods=['GET'])
 @jwt_required()
 def get_gestor_insights():
-    # ... (o seu código get_gestor_insights) ...
     try:
         user_id_string = get_jwt_identity()
         user_id = int(user_id_string)
