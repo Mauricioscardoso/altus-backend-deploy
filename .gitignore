@@ -17,3 +17,12 @@ __pycache__/
 
 # Logs e backups
 *.log
+
+# Banco local
+local_database.db
+
+# Uploads de currículos
+uploads/
+
+# Pasta instance do Flask
+instance/

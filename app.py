@@ -23,7 +23,10 @@ from google.auth.transport import requests as google_requests
 # --- Configuração Inicial ---
 load_dotenv()
 app = Flask(__name__)
-CORS(app)
+
+# ✅ Ajuste mínimo: CORS mais permissivo para o Front (evita erro no navegador)
+CORS(app, resources={r"/*": {"origins": "*"}})
+
 app.config['JWT_SECRET_KEY'] = os.getenv('JWT_SECRET_KEY', '***Cs0707')
 basedir = os.path.abspath(os.path.dirname(__file__))
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///' + os.path.join(basedir, 'local_database.db')
@@ -31,13 +34,11 @@ app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 db = SQLAlchemy(app)
 jwt = JWTManager(app)
 
-
 UPLOAD_FOLDER = "uploads/curriculos"
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 
 # --- Modelos do Banco de Dados (sem mudança) ---
-# ... (class Usuario, class Vaga, class Candidatura) ...
 class Usuario(db.Model):
     __tablename__ = 'users'
 
@@ -46,15 +47,14 @@ class Usuario(db.Model):
     email = db.Column(db.String(100), unique=True, nullable=False)
     password_hash = db.Column(db.String(255), nullable=True)
 
-    # 🔹 Campos opcionais do perfil do candidato
     telefone = db.Column(db.String(20), nullable=True)
     localizacao = db.Column(db.String(120), nullable=True)
-    curriculo_pdf = db.Column(db.String(255), nullable=True)  # caminho do arquivo / nome do arquivo
+    curriculo_pdf = db.Column(db.String(255), nullable=True)
 
     auth_provider = db.Column(
         db.String(20),
         nullable=False,
-        server_default='local'  # 'local' | 'google'
+        server_default='local'
     )
 
     role = db.Column(
@@ -67,7 +67,9 @@ class Usuario(db.Model):
     created_at = db.Column(db.TIMESTAMP, default=lambda: datetime.now(timezone.utc))
 
     vagas_criadas = db.relationship('Vaga', back_populates='gestor', lazy=True)
-    candidaturas_feitas = db.relationship('Candidatura', back_populates='candidato', lazy=True, cascade="all, delete-orphan")
+    candidaturas_feitas = db.relationship(
+        'Candidatura', back_populates='candidato', lazy=True, cascade="all, delete-orphan"
+    )
 
     def set_password(self, password):
         self.password_hash = sha26.hash(password)
@@ -92,11 +94,9 @@ class Vaga(db.Model):
     status = db.Column(db.String(50), default='aberta')
     created_at = db.Column(db.TIMESTAMP, default=lambda: datetime.now(timezone.utc))
 
-    # Relacionamento com gestor
     gestor_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
     gestor = db.relationship('Usuario', back_populates='vagas_criadas')
 
-    # Relacionamento com candidaturas
     candidaturas = db.relationship('Candidatura', back_populates='vaga', lazy=True, cascade="all, delete-orphan")
 
 
@@ -109,17 +109,15 @@ class Candidatura(db.Model):
     candidato_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
     vaga_id = db.Column(db.Integer, db.ForeignKey('jobs.id'), nullable=False)
 
-    # Dados capturados do candidato no momento da candidatura
     telefone = db.Column(db.String(20), nullable=False)
     localizacao = db.Column(db.String(120), nullable=False)
-    curriculo_pdf = db.Column(db.String(255), nullable=False)  # caminho/arquivo salvo
+    curriculo_pdf = db.Column(db.String(255), nullable=False)
 
     candidato = db.relationship('Usuario', back_populates='candidaturas_feitas')
     vaga = db.relationship('Vaga', back_populates='candidaturas')
 
 
 # --- Rotas de Auth, Login, etc (Sem mudança) ---
-# ... (register_internal, register_candidate, _authenticate_user, login_internal, login_candidate) ...
 @app.route('/api/auth/register-internal', methods=['POST'])
 def register_internal():
     data = request.get_json()
@@ -164,13 +162,11 @@ def auth_google():
     if not data:
         return jsonify({"error": "JSON inválido ou não enviado"}), 400
 
-    #  O Google envia o token como "credential"
     credential = data.get('credential')
     if not credential:
         return jsonify({"error": "Token do Google não informado"}), 400
 
     try:
-        #  Valida o token com o Google
         idinfo = id_token.verify_oauth2_token(
             credential,
             google_requests.Request(),
@@ -186,7 +182,6 @@ def auth_google():
     except ValueError:
         return jsonify({"error": "Token do Google inválido"}), 401
 
-    #  Busca usuário pelo email
     usuario = Usuario.query.filter_by(email=email).first()
 
     if usuario:
@@ -234,7 +229,6 @@ def auth_google():
 @app.route('/api/candidaturas/<int:vaga_id>', methods=['POST'])
 @jwt_required()
 def criar_candidatura(vaga_id):
-
     user_id = get_jwt_identity()
 
     telefone = request.form.get('telefone')
@@ -254,7 +248,6 @@ def criar_candidatura(vaga_id):
     if not vaga:
         return jsonify({"msg": "Vaga não encontrada."}), 404
 
-    # Impedir duplicação
     candidatura_existente = Candidatura.query.filter_by(
         candidato_id=user_id,
         vaga_id=vaga_id
@@ -263,7 +256,6 @@ def criar_candidatura(vaga_id):
     if candidatura_existente:
         return jsonify({"msg": "Você já se candidatou para esta vaga."}), 409
 
-    # Nome seguro
     filename = secure_filename(f"user_{user_id}_{int(datetime.now().timestamp())}.pdf")
     path = os.path.join(UPLOAD_FOLDER, filename)
     arquivo.save(path)
@@ -312,6 +304,7 @@ def login_candidate():
         "user": {"name": usuario.name, "email": usuario.email, "role": usuario.role}
     }), 200
 
+
 @app.route('/jobs', methods=['POST'])
 def criar_vaga():
     data = request.get_json()
@@ -332,16 +325,24 @@ def hello_world():
     return "BackEnd Flask (VERSÃO 5.0) rodando com sucesso!"
 
 
+# ✅ NOVO: endpoint de saúde para o Front checar status da API
+@app.get("/health")
+def health():
+    return jsonify({
+        "status": "ok",
+        "service": "Altus API",
+        "time": datetime.now(timezone.utc).isoformat()
+    }), 200
+
+
 @app.route('/api/user/me', methods=['GET'])
 @jwt_required()
 def get_current_user():
     try:
-        #  Verifica se o JWT existe e é válido
         jwt_identity = get_jwt_identity()
         if not jwt_identity:
             return jsonify({"msg": "Token inválido ou expirado"}), 401
 
-        #  Converte o identity para int de forma segura
         try:
             user_id = int(jwt_identity)
         except (ValueError, TypeError):
@@ -351,7 +352,6 @@ def get_current_user():
         if not usuario:
             return jsonify({"msg": "Usuário não encontrado"}), 404
 
-        #  Retorna o JSON completo do usuário
         return jsonify({
             "id": usuario.id,
             "name": usuario.name or "",
@@ -374,7 +374,6 @@ def get_current_user():
 @jwt_required()
 def update_current_user():
     try:
-        #  Valida e obtém identity do JWT
         user_id = get_jwt_identity()
         if user_id is None:
             return jsonify({"msg": "Token inválido ou expirado"}), 401
@@ -389,7 +388,6 @@ def update_current_user():
         if not usuario:
             return jsonify({"msg": "Usuário não encontrado"}), 404
 
-        # Para multipart/form-data
         data = request.form
         file = request.files.get("curriculo_pdf")
 
@@ -397,11 +395,9 @@ def update_current_user():
         telefone = data.get("telefone")
         localizacao = data.get("localizacao")
 
-        # Atualiza nome se fornecido
         if name and name.strip() != "":
             usuario.name = name.strip()
 
-        # Atualiza telefone se fornecido
         if telefone and telefone.strip() != "":
             telefone_numerico = ''.join(ch for ch in telefone if ch.isdigit())
             if len(telefone_numerico) != 11:
@@ -428,11 +424,9 @@ def update_current_user():
 
             usuario.telefone = telefone_numerico
 
-        # Atualiza localização
         if localizacao and localizacao.strip() != "":
             usuario.localizacao = localizacao.strip()
 
-        # Upload do PDF
         if file:
             folder = "uploads/curriculos"
             os.makedirs(folder, exist_ok=True)
@@ -443,7 +437,6 @@ def update_current_user():
 
         db.session.commit()
 
-        # 🔹 Retorna dados atualizados
         return jsonify({
             "msg": "Perfil atualizado com sucesso!",
             "user": {
@@ -512,7 +505,7 @@ def get_gestor_vagas():
                 "id": vaga.id,
                 "title": vaga.title,
                 "status": vaga.status,
-                "created_at": vaga.created_at.isoformat(),
+                "created_at": vaga.created_at.isoformat() if vaga.created_at else None,
                 "location": vaga.location,
                 "job_type": vaga.job_type,
                 "candidate_count": len(vaga.candidaturas)
@@ -520,6 +513,7 @@ def get_gestor_vagas():
         return jsonify(vagas_list), 200
     except Exception as e:
         return jsonify({"msg": "Erro ao buscar vagas", "error": str(e)}), 500
+
 
 @app.get("/api/vagas")
 def listar_vagas_publicas():
@@ -535,6 +529,7 @@ def listar_vagas_publicas():
         for v in vagas
     ])
 
+
 @app.get("/api/vagas/<int:id>")
 def vaga_detalhes(id):
     vaga = Vaga.query.get_or_404(id)
@@ -544,7 +539,8 @@ def vaga_detalhes(id):
         "location": vaga.location,
         "job_type": vaga.job_type,
         "status": vaga.status,
-        "created_at": vaga.created_at,
+        # ✅ Ajuste mínimo: serializar datetime para string
+        "created_at": vaga.created_at.isoformat() if vaga.created_at else None,
         "description": vaga.description
     })
 
@@ -583,5 +579,7 @@ def get_gestor_insights():
 # --- Inicialização ---
 with app.app_context():
     db.create_all()
+
 if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port)
